@@ -1,0 +1,23 @@
+# Download the third-party ABU files locally rather than redistributing
+data/*.mat
+
+# MATLAB generated/temp artifacts
+*.asv
+*.autosave
+*.slxc
+*.mex*
+*.p
+slprj/
+codegen/
+*.prj
+*.fig
+
+# Large duplicate archives and binary result objects
+*.zip
+results/**/*.mat
+results/*.mat
+
+# Platform/editor
+.DS_Store
+Thumbs.db
+.vscode/
