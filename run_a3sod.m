@@ -18,6 +18,13 @@ if ~isfield(opts,'tolerance'), opts.tolerance = 1e-5; end
 if ~isfield(opts,'topFraction'), opts.topFraction = 0.01; end
 if ~isfield(opts,'minArea'), opts.minArea = 2; end
 if ~isfield(opts,'lambdaScale'), opts.lambdaScale = 1.0; end
+% Optional unlabeled Markov refinement (the four baselines are unchanged).
+if ~isfield(opts,'markovEnabled'), opts.markovEnabled = false; end
+if ~isfield(opts,'markovAlpha'), opts.markovAlpha = 0.85; end
+if ~isfield(opts,'markovIterations'), opts.markovIterations = 5; end
+assert(isscalar(opts.markovAlpha) && opts.markovAlpha>0 && opts.markovAlpha<=1);
+assert(isscalar(opts.markovIterations) && opts.markovIterations>=0 && ...
+    opts.markovIterations==floor(opts.markovIterations));
 assert(exist(matFile,'file')==2, 'Dataset not found: %s',matFile);
 assert(opts.rank >= 1 && opts.iterations >= 1 && opts.ridge > 0);
 assert(opts.topFraction > 0 && opts.topFraction < 1);
@@ -184,12 +191,92 @@ legend('Low rank','Fixed sparse','Adaptive sparse','Location','best');
 title('Objective traces (different objectives; not directly comparable)');
 saveas(fig,fullfile(outputDir,'optimization.png'));close(fig);
 
+%% Markov spatial score refinement, applied after all four original methods.
+markov=struct('enabled',false);
+if opts.markovEnabled
+    stdCube=reshape(X,H,W,B);
+    refinedScores=zeros(N,4); markovSeconds=zeros(4,1);
+    for k=1:4
+        watch=tic;
+        [map,markovInfo]=markov_refine_scores(reshape(scores(:,k),H,W), ...
+            stdCube,opts.markovAlpha,opts.markovIterations);
+        markovSeconds(k)=toc(watch);
+        refinedScores(:,k)=map(:);
+    end
+    compareMethods=[methods;methods];
+    versions=[repmat({'Original'},4,1);repmat({'Markov'},4,1)];
+    allScores=[scores,refinedScores];
+    nVersions=8;
+    compareAUC=zeros(nVersions,1);compareAP=zeros(nVersions,1);
+    rawPrecision=zeros(nVersions,1);rawRecall=zeros(nVersions,1);
+    rawFPR=zeros(nVersions,1);filteredPrecision=zeros(nVersions,1);
+    filteredRecall=zeros(nVersions,1);filteredFPR=zeros(nVersions,1);
+    boxesCount=zeros(nVersions,1);boxesHit=zeros(nVersions,1);
+    falseBoxes=zeros(nVersions,1);
+    compareSeconds=[runtime;runtime+markovSeconds];
+    for k=1:nVersions
+        sc=allScores(:,k);
+        [compareAUC(k),compareAP(k)]=binary_metrics(truth,sc);
+        [raw,~]=find_regions(sc,H,W,opts.topFraction,1);
+        [filtered,bb]=find_regions(sc,H,W,opts.topFraction,opts.minArea);
+        [rawPrecision(k),rawRecall(k),rawFPR(k)]=mask_rates(raw(:),truth);
+        [filteredPrecision(k),filteredRecall(k),filteredFPR(k)]= ...
+            mask_rates(filtered(:),truth);
+        boxesCount(k)=size(bb,1);
+        [boxesHit(k),falseBoxes(k)]=box_hits(bb,mask);
+    end
+    markovMetrics=table(compareMethods,versions,compareAUC,compareAP, ...
+        rawPrecision,rawRecall,rawFPR,filteredPrecision,filteredRecall, ...
+        filteredFPR,boxesCount,boxesHit,falseBoxes,compareSeconds, ...
+        'VariableNames',{'Method','Version','ROC_AUC','AveragePrecision', ...
+        'RawTopFractionPrecision','RawTopFractionRecall','RawTopFractionFPR', ...
+        'FilteredPrecision','FilteredRecall','FilteredFPR', ...
+        'FlaggedRegionCount','RegionsOverlappingTruth','FalseAlarmRegions','Seconds'});
+    writetable(markovMetrics,fullfile(outputDir,'markov_metrics.csv'));
+
+    fractionOptions=[0.005 0.01 0.02 0.05];
+    sensitivityRows=cell(numel(fractionOptions)*nVersions,12);row=0;
+    for fi=1:numel(fractionOptions)
+        fraction=fractionOptions(fi);
+        for k=1:nVersions
+            sc=allScores(:,k);
+            [raw,~]=find_regions(sc,H,W,fraction,1);
+            [filtered,bb]=find_regions(sc,H,W,fraction,opts.minArea);
+            [rp,rr,rf]=mask_rates(raw(:),truth);
+            [fp,fr,ff]=mask_rates(filtered(:),truth);
+            [hits,falses]=box_hits(bb,mask);
+            row=row+1;
+            sensitivityRows(row,:)={compareMethods{k},versions{k},fraction, ...
+                rp,rr,rf,fp,fr,ff,size(bb,1),hits,falses};
+        end
+    end
+    markovThresholds=cell2table(sensitivityRows,'VariableNames', ...
+        {'Method','Version','TopFraction','RawPrecision','RawRecall','RawFPR', ...
+        'FilteredPrecision','FilteredRecall','FilteredFPR', ...
+        'RegionCount','OverlappingRegions','FalseAlarmRegions'});
+    writetable(markovThresholds,fullfile(outputDir,'markov_threshold_sensitivity.csv'));
+    fig=figure('Visible','off','Color','w','Position',[50 50 1500 650]);
+    for k=1:nVersions
+        subplot(2,4,k);
+        imagesc(reshape(normalize_rank(allScores(:,k)),H,W),[0 1]);
+        axis image off;colorbar;
+        if k<=4,version='Original';else,version='Markov';end
+        title(sprintf('%s | %s | AUC %.4f',version, ...
+            methods{mod(k-1,4)+1},compareAUC(k)));
+    end
+    saveas(fig,fullfile(outputDir,'markov_comparison.png'));close(fig);
+    markov=struct('enabled',true,'alpha',opts.markovAlpha, ...
+        'iterations',opts.markovIterations,'scores',refinedScores, ...
+        'metrics',markovMetrics,'thresholdSensitivity',markovThresholds, ...
+        'extraSeconds',markovSeconds,'transitionInfo',markovInfo);
+end
+
 result=struct('scene',sceneName,'metrics',metrics,'scores',scores,'imageSize',[H W B], ...
     'weights',weights,'lambda',lambda,'lowRankObjective',lowHist, ...
     'fixedObjective',hFixed,'adaptiveObjective',hAdaptive,'boxes',{boxes}, ...
     'topFraction',opts.topFraction,'rankUsed',rankUsed,'ridge',opts.ridge, ...
     'lambdaScale',opts.lambdaScale,'thresholdSensitivity',thresholdTable, ...
-    'rawTopFractionPrecision',rawPrec,'filteredPrecision',prec);
+    'rawTopFractionPrecision',rawPrec,'filteredPrecision',prec,'markov',markov);
 save(fullfile(outputDir,'results.mat'),'result','-v7');
 end
 
