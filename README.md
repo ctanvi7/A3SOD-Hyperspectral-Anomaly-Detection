@@ -92,3 +92,44 @@ The benchmark is scene-wise and unsupervised, rather than an evaluation of cross
 - Lian et al. (2023), *Weighted sparseness-based anomaly detection for hyperspectral imagery*, DOI: [10.3390/s23042055](https://doi.org/10.3390/s23042055).
 
 The code is a transparent educational comparative implementation; citations motivate techniques but are not claims that published algorithms were reproduced identically.
+
+
+## Markov spatial refinement (experimental extension)
+
+The original four detectors are unchanged. An optional, **unlabeled**
+Markov-chain-based spectral/spatial score-refinement stage uses four-neighbor
+transition weights and a restart term:
+
+`s(t+1) = alpha*s(0) + (1-alpha)*P*s(t)`
+
+The implementation is in `markov_refine_scores.m`, integrated into
+`run_a3sod.m` using `markovEnabled`, `markovAlpha` (default 0.85), and
+`markovIterations` (default 5). Each output reports scores and comparison
+metrics for the original and refined versions separately.
+
+### Run the comparison
+
+1. Download five publicly available ABU scenes (dataset link below) and put
+   their `.mat` files in `data/`, or select the dataset folder when prompted.
+2. In MATLAB, set the Current Folder to this repository's root.
+3. Run `run('tests/run_smoke_test.m')`.
+4. Run `run_all_and_save`.
+
+New outputs in `results/` include:
+- `markov_all_40_results.csv`: five scenes times four detectors times two versions.
+- `markov_method_summary.csv`: mean ROC-AUC, AP, top-1% precision and runtime.
+- Per-scene `markov_metrics.csv`, `markov_threshold_sensitivity.csv`,
+  and `markov_comparison.png`.
+
+The module uses only standardized spectra and original anomaly scores;
+ground-truth labels are **not used for refinement**. It may smooth away real
+single-pixel anomalies, so results must be compared using the same held-out
+reference masks, selection budgets, and region filters. Any improvement is
+specific to the tested scenes and metrics, not a universal guarantee.
+
+**Note:** MATLAB is not available in this GitHub connection for execution.
+This branch was integrated against the existing source and includes a smoke
+test, but the current branch should be rerun in MATLAB before merging.
+
+**ABU scenes:** https://github.com/sxt1996/Airport-Beach-Urban-ABU
+
